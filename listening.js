@@ -4,6 +4,9 @@
   const data = JSON.parse(document.getElementById('exercise').textContent);
   const storeKey = 'ih-listening-map:' + data.id;
   const $ = (id) => document.getElementById(id);
+  // ?review=…: the teacher looking at a student's work; nothing here is kept or sent
+  const REVIEW = (/[?&]review=([a-z0-9]{1,64})/.exec(location.search) || [])[1] || '';
+  const emit = (name, detail) => document.dispatchEvent(new CustomEvent(name, { detail }));
   const esc = (s) =>
     s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
@@ -51,12 +54,13 @@
   // ---- Saved answers
   let saved = {};
   try {
-    saved = JSON.parse(localStorage.getItem(storeKey) || '{}');
+    saved = REVIEW ? {} : JSON.parse(localStorage.getItem(storeKey) || '{}');
   } catch (e) {
     saved = {};
   }
   for (const q of data.questions) if (saved[q.n]) select(q.n).value = saved[q.n];
   const save = () => {
+    if (REVIEW) return;
     const out = {};
     for (const q of data.questions) out[q.n] = select(q.n).value;
     try {
@@ -97,7 +101,8 @@
   // ---- Saving the result. A signed-in student is saved under their portal account (the portal and these
   // pages share one website, so the sign-in is readable here). Anyone else types a name before starting (the
   // same name as on the Reading and Listening test pages: one name for the whole website). The teacher
-  // sees the results on the portal (Bài tập → Bài nghe). Only the score is sent, never the answers.
+  // sees the results on the portal (Bài tập → Bài nghe). The portal's tracker also saves the answers and
+  // how the exercise was done (see the end of this file).
   const API_URL = 'https://script.google.com/macros/s/AKfycbwKm1zvqca2-WO20f49M4mNW2qn9Aq4uxJZ3_bnQrErWPL5TN4jHycXZUQBDJ1W7wWg/exec';
   const PORTAL = 'https://ieltsharper.github.io/portal/';
   const NAME_KEY = 'ih-reading:name';
@@ -156,7 +161,8 @@
     overlay.innerHTML =
       '<form class="name-box" role="dialog" aria-modal="true" aria-labelledby="name-title" novalidate>' +
       '<h2 id="name-title">' + (change ? 'Change your name' : 'Before you start: what is your name?') + '</h2>' +
-      '<p>When you check your answers, your score is saved online under this name so your teacher can see it.</p>' +
+      '<p>When you check your answers, your answers and score are saved online under this name so your teacher can see them, ' +
+      'with the time you spend on this page and the answers you change.</p>' +
       '<p class="name-rule"><strong>Please use only one name on this website</strong>, spelt the same way every time ' +
       '(for example, your full name), the same name as on the Reading and Listening pages.</p>' +
       '<label for="name-input">Your name</label>' +
@@ -209,6 +215,7 @@
   let sending = false;
   let again = null;
   const logToPortal = (score) => {
+    if (REVIEW) return;
     if (sending) {
       again = score;
       return;
@@ -256,7 +263,7 @@
       });
   };
   drawWho();
-  if (!portalToken() && !storedName()) askName(false);
+  if (!REVIEW && !portalToken() && !storedName()) askName(false);
 
   // ---- Check / show answers / reset
   const check = (reveal) => {
@@ -278,11 +285,19 @@
     }
     $('score').textContent = 'Score: ' + score + ' / ' + data.questions.length;
     unlockTranscript();
-    if (data.questions.some((q) => select(q.n).value)) logToPortal(score);
+    if (data.questions.some((q) => select(q.n).value)) {
+      // showing the key marks the same go again: not another check
+      if (!REVIEW) emit('ih:check', { score, again: reveal });
+      logToPortal(score);
+    }
   };
   $('btn-check').addEventListener('click', () => check(false));
-  $('btn-answers').addEventListener('click', () => check(true));
+  $('btn-answers').addEventListener('click', () => {
+    emit('ih:show');
+    check(true);
+  });
   $('btn-reset').addEventListener('click', () => {
+    emit('ih:reset');
     for (const q of data.questions) {
       select(q.n).value = '';
       const li = $('row-' + q.n);
@@ -292,4 +307,59 @@
     $('score').textContent = '';
     save();
   });
+
+  // ---- How the exercise was done, for the teacher (time, answers changed): the portal's tracker reads this.
+  const first = data.questions[0].n;
+  const last = data.questions[data.questions.length - 1].n;
+  const groupKey = first === last ? String(first) : first + '-' + last;
+  const card = list.closest('section');
+  window.IHPage = {
+    url: 'https://ieltsharper.github.io' + location.pathname.replace(/\.html$/, ''),
+    title: data.title + ' – Map labelling',
+    data: {
+      questions: data.questions.map((q) => ({ id: String(q.n), ns: [q.n], kind: 'choice' })),
+      total: data.questions.length,
+    },
+    review: REVIEW,
+    call: (action, payload, keepalive) =>
+      fetch(API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action, token: portalToken(), payload: payload || {} }),
+        redirect: 'follow',
+        credentials: 'omit',
+        keepalive: !!keepalive,
+      })
+        .then((r) => r.json())
+        .then((env) => {
+          if (env.ok) return env.data;
+          const e = new Error(env.error.message);
+          e.code = env.error.code;
+          throw e;
+        }),
+    who: () => {
+      const n = portalToken() ? '' : storedName();
+      return n ? { name: n, signedIn: false } : null;
+    },
+    storedName,
+    signedIn: () => !!portalToken(),
+    values: () => Object.fromEntries(data.questions.map((q) => [q.n, select(q.n).value])),
+    value: (q) => select(q.ns[0]).value,
+    points: (q) => (data.questions.some((x) => x.n === q.ns[0] && x.answer === select(x.n).value) ? 1 : 0),
+    groups: () => [{ key: groupKey, from: first, to: last, type: 'map' }],
+    groupOf: (el) => (card.contains(el) ? groupKey : ''),
+    idOf: (el) => (/^q-\d+$/.test(el.id) ? el.id.slice(2) : ''),
+    controls: (q) => [select(q.ns[0])],
+    lockButtons: ['btn-check', 'btn-answers', 'btn-reset'],
+    noteFor: (q, p) => $('row-' + q.ns[0]).appendChild(p),
+    // The recording plays in Drive's own frame: while that has the focus, the student is listening.
+    busy: () => !!document.activeElement && document.activeElement.tagName === 'IFRAME',
+    show: (values) => {
+      for (const q of data.questions) select(q.n).value = String(values[q.n] || '');
+      check(true);
+    },
+  };
+  const tracking = document.createElement('script');
+  tracking.src = '/portal/ih-track.js';
+  document.head.appendChild(tracking);
 })();
