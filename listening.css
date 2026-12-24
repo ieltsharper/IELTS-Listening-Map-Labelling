@@ -270,3 +270,13 @@
     color: #fb923c;
   }
 }
+
+/* Map or diagram on the left, its answers on the right, so both stay in view. */
+@media (min-width: 900px) {
+  .container:has(.map-frame) { max-width: 1240px; }
+  .card:has(> .map-frame) { display: flow-root; }
+  .card > .map-frame { float: left; width: 62%; box-sizing: border-box; position: sticky; top: 12px; }
+  .card > .map-frame img { width: auto; max-width: 100%; max-height: calc(100vh - 48px); margin: 0 auto; }
+  .card > .map-frame ~ * { margin-left: calc(62% + 16px); }
+  .card > .map-frame + .questions { margin-top: 0; }
+}
